@@ -1,0 +1,5 @@
+openai
+customtkinter
+markdown
+tkinterweb
+nh3
