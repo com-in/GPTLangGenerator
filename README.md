@@ -8,11 +8,15 @@
 ``` bash
 git clone https://github.com/com-in/GPTLangGenerator.git
 ```
-#### 2.安装库
+#### 2.进入目录
+``` bash
+cd GPTLangGenerator
+```
+#### 3.安装库
 ``` bash
 pip install -r requirements.txt
 ```
-#### 3.运行
+#### 4.运行
 ``` bash
 python main.py
 ```
