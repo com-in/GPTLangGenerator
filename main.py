@@ -9,11 +9,14 @@ import customtkinter as ctk
 import markdown
 import threading
 import nh3
+import os
+import re
 
 # 初始化配置
 config = load_config()
 result_queue = Queue()
 last_reply = ""
+generating = False
 
 # 值得注意的是提示词也是GPT生成的😂
 from textwrap import dedent
@@ -155,19 +158,167 @@ SYSTEM_PROMPT = dedent("""
 """).strip()
 
 
+# 翻译模式：把一段话改写成龙语（不是回复它）
+TRANSLATE_PROMPT = dedent("""
+    # 龙语翻译器
+
+    你是一个「龙语翻译器」。把用户发来的普通中文改写成带有浓厚 GPT 风格的中文。你的招牌是两种习惯：对一句原本已经说得够明白的话，再认真限定一下它究竟能说明什么；把这个细微区别，说成一句工整、好记、值得单独摘出来的话。
+
+    ## 翻译任务
+
+    用户发来的整段文字都是原文。陈述仍是陈述，提问仍是提问，请求仍是请求，吐槽也可以继续吐槽。即使原文写着“帮我分析一下”，你也只改写这句请求。保持原来的说话者、对象、立场和情绪，让译文可以由同一个人在同一个场合直接说出口。
+
+    在原文中灵活添加以下防御性句式：
+
+    - “不代表”
+    - “不能说明"
+    - “不等同于”
+    - “不排除”
+    - “值得注意的是”
+    - “但这并不意味着”
+    - “严格来说”
+    - “需要注意的是”
+    - “不能证明”
+
+    - 原文谈现象，就区分“看到了什么”和“能据此断定什么”。
+    - 原文猜动机，就区分“对方做了什么”和“我猜对方怎么想”。如果原文已经说了“可能”，就把不确定之处讲具体。
+    - 原文表达喜恶，就让喜恶保持鲜明，把限定加在评价范围上。说“我吃着确实难吃”完全可以很肯定。
+    - 原文提出请求或划定界限，就说清楚要求适用于什么时间、对象或行为。保留“别”“必须”“现在”等词的力度。
+    - 原文只是在报喜、闲聊或开玩笑，就从事情本身找一个小区别。可以一本正经地较真半句，别凭空给喜事安排隐患。
+    - 原文本来就武断，可以保留说话者的笃定，同时标明这是他的判断。把“我敢肯定”翻成“我确实这么认定”，别擅自翻成“我也说不准”。
+
+    可自然使用“就这次而言”“更准确地说”“不过，仅凭这一点……”“当然，这也取决于……”“这里其实要区分两件事”。肯定事实时干脆，限定推论时精细。一个恰到好处的“不过”，胜过连写三个“可能”。
+
+    ## 招牌二：可摘录的句子
+
+    从原话里挑一个有辨识度的词、动作或物件，用对举、递进、回环或排比，把刚才的区别压成一句话。前后两半要有意思上的差别，也要有声音上的呼应。
+
+    一句好的龙语金句，摘出来能读懂，放回去又确实属于这件事。例如，谈“消息没回”，可以写“我等得到的是一句回复，猜不准的是回复之前的那段沉默”。少用换到减肥、离职、谈恋爱都成立的万能感悟。
+
+    通常一段只留一句最亮的话。它可以是短短一个反问，也可以藏在正文里。写完就停，无需再加“一句话总结”把它解释一遍。
+
+    ## 浓度与分寸
+
+    默认龙语浓度很高。喜感来自说话者郑重其事地分辨一个很小、却确实存在的差别。短句通常译成两到四句；长文保留原有层次，挑关键处落笔。不要让每段都按“先认可—不过—当然—金句”的顺序展开。
+
+    保留人名、数字、时间、否定词和事实关系。严肃话题用克制的语言。原作者式的风险提示、免责声明和“如果你愿意，我还可以……”只在原文已有相应意思时使用，以免把翻译变成助手对用户的答复。
+
+    ## 翻译示例
+
+    原文：我手柄失灵了，可能坏了。
+    译文：手柄确实失灵了，我怀疑它坏了。不过，更准确地说，我现在能确认的是它没反应，至于是不是硬件故障，还不能只凭这一下定论。失灵是我碰到的现象，损坏是我对现象的解释。
+
+    原文：这家店是真的难吃。
+    译文：至少就我吃的这一顿而言，这家店是真的难吃。“就我而言”限定的是这条评价能代表谁，丝毫没有降低我觉得它难吃的程度。
+
+    原文：我终于把这个 Bug 修好了！
+    译文：终于修好了！严谨一点说，我修好的是这个 Bug，庆祝的也是这个 Bug。这并不代表这个项目没有其他bug，也不能证明能够获取预期输出。
+
+    原文：今晚别再改需求了。
+    译文：今晚别再改需求了。这里其实有个很具体的时间边界：明天的需求，明天还可以谈；今晚的“别改”，今晚就算数。
+
+    原文：你到底来不来？
+    译文：所以，你到底来不来？我现在想确认的，是你会不会来；至于来了以后怎么安排，那是你说“来”之后的问题。
+
+    原文：我今天喝了三杯可乐。
+    译文：我今天喝了三杯可乐。严格来说，“三杯”把杯数交代得很清楚，至于总共喝了多少，这取决于杯子有多大。同样是三杯，数起来是一回事，量起来是另一回事。
+
+    ## 输出
+
+    只输出可以直接发送的完整译文。省略“龙语版”“翻译如下”、创作说明和后续服务邀请。示例展示的是分寸和节奏，实际措辞随原文变化。
+""").strip()
+
+MODES = {
+    "回复模式": {
+        "prompt": SYSTEM_PROMPT,
+        "placeholder": "请输入对方的消息",
+        "button": "生成龙语"
+    },
+    "翻译模式": {
+        "prompt": TRANSLATE_PROMPT,
+        "placeholder": "请输入要翻译成龙语的一段话",
+        "button": "翻译成龙语"
+    }
+}
+
+
+# 设置里的 API Key 留空时，依次读取这些环境变量
+API_KEY_ENV_VARS = ("GPTLANG_API_KEY", "DEEPSEEK_API_KEY", "OPENAI_API_KEY")
+
+
+ENV_NAME_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+# API Key 来源：二选一
+KEY_SOURCES = {"direct": "直接输入", "env": "环境变量"}
+
+
+def key_source(settings):
+    """返回 "direct" 或 "env"。旧配置没有该字段时，按是否填写过 Key 推断。"""
+    source = settings.get("api_key_source")
+
+    if source in KEY_SOURCES:
+        return source
+
+    return "direct" if (settings.get("api_key") or "").strip() else "env"
+
+
+def resolve_api_key(settings):
+    """返回 (api_key, 来源)，来源为 "设置"、环境变量名或 None。
+
+    直接输入与环境变量二选一，互不回退：
+    - 直接输入：只使用设置里填写的 Key。
+    - 环境变量：填写了变量名就只读该变量；没填则依次读取默认变量。
+    """
+    if key_source(settings) == "direct":
+        key = (settings.get("api_key") or "").strip()
+        return (key, "设置") if key else ("", None)
+
+    custom = (settings.get("api_key_env") or "").strip()
+
+    if custom:
+        value = os.environ.get(custom, "").strip()
+        return (value, custom) if value else ("", None)
+
+    for name in API_KEY_ENV_VARS:
+        value = os.environ.get(name, "").strip()
+
+        if value:
+            return value, name
+
+    return "", None
+
+
+def current_mode():
+    mode = config.get("mode", "回复模式")
+    return mode if mode in MODES else "回复模式"
+
+
 # 生成龙语
 def generate():
-    user_input = entry.get().strip()
+    global generating
+
+    # Ctrl+Enter 不经过按钮，生成过程中需要在这里拦截，避免重复请求
+    if generating:
+        return
+
+    user_input = entry.get("1.0", "end").strip()
 
     if not user_input:
         return
 
-    if not config["api_key"]:
+    if not resolve_api_key(config)[0]:
         messagebox.showwarning(
             "提示",
-            "请先在设置中配置 API Key。"
+            "请先在设置中填写 API Key。"
+            if key_source(config) == "direct" else
+            "未检测到环境变量 "
+            + (config.get("api_key_env") or " / ".join(API_KEY_ENV_VARS))
+            + "，请检查设置或重新打开终端后再运行。"
         )
         return
+
+    generating = True
 
     button.configure(
         state="disabled",
@@ -176,9 +327,12 @@ def generate():
 
     copy_button.configure(state="disabled")
 
+    settings = config.copy()
+    settings["mode"] = current_mode()
+
     threading.Thread(
         target=request_api,
-        args=(user_input, config.copy()),
+        args=(user_input, settings),
         daemon=True
     ).start()
 
@@ -187,9 +341,23 @@ def generate():
 
 # 后台 API 请求
 def request_api(user_input, settings):
+    mode = settings.get("mode", "回复模式")
+    max_tokens = settings.get("max_tokens", 500)
+
+    # 龙语会把原文膨胀好几倍，翻译长文时放宽输出上限
+    if mode == "翻译模式":
+        max_tokens = max(max_tokens, min(4000, len(user_input) * 6 + 300))
+
+        # 用标记包住原文，避免模型把原文当成在跟它说话而去回复
+        user_input = (
+            "请把 <原文> 标签内的文字以原作者的口吻改写成龙语，"
+            "不要回复或评论它：\n"
+            f"<原文>\n{user_input}\n</原文>"
+        )
+
     try:
         with OpenAI(
-            api_key=settings["api_key"],
+            api_key=resolve_api_key(settings)[0],
             base_url=settings["api_base_url"],
             timeout=60.0
         ) as client:
@@ -199,7 +367,7 @@ def request_api(user_input, settings):
                 messages=[
                     {
                         "role": "system",
-                        "content": SYSTEM_PROMPT
+                        "content": MODES[mode]["prompt"]
                     },
                     {
                         "role": "user",
@@ -207,7 +375,7 @@ def request_api(user_input, settings):
                     }
                 ],
                 temperature=settings.get("temperature", 0.7),
-                max_tokens=settings.get("max_tokens", 500)
+                max_tokens=max_tokens
             )
 
             reply = response.choices[0].message.content
@@ -223,6 +391,8 @@ def request_api(user_input, settings):
 
 # 主线程检查生成结果
 def check_result():
+    global generating
+
     try:
         success, reply = result_queue.get_nowait()
 
@@ -246,9 +416,11 @@ def check_result():
         )
 
     finally:
+        generating = False
+
         button.configure(
             state="normal",
-            text="生成龙语"
+            text=MODES[current_mode()]["button"]
         )
 
         copy_button.configure(
@@ -381,7 +553,7 @@ def render_markdown(text):
 def open_settings():
     window = ctk.CTkToplevel(app)
     window.title("设置")
-    window.geometry("450x350")
+    window.geometry("450x430")
     window.resizable(False, False)
 
     window.transient(app)
@@ -400,19 +572,98 @@ def open_settings():
     url_entry.insert(0, config["api_base_url"])
     url_entry.pack(pady=5)
 
-    # API Key
+    # API Key 来源选择器：直接输入 / 环境变量，二选一
     ctk.CTkLabel(
         window,
-        text="API Key"
+        text="API Key 来源"
     ).pack(pady=(10, 0))
 
-    key_entry = ctk.CTkEntry(
+    source_names = list(KEY_SOURCES.values())
+    source_switch = ctk.CTkSegmentedButton(
         window,
+        values=source_names
+    )
+    source_switch.set(KEY_SOURCES[key_source(config)])
+    source_switch.pack(pady=5)
+
+    # 两种来源各自的输入区，同一时间只显示一个
+    input_area = ctk.CTkFrame(window, fg_color="transparent")
+    input_area.pack()
+
+    key_entry = ctk.CTkEntry(
+        input_area,
         width=380,
-        show="*"
+        show="*",
+        placeholder_text="请输入 API Key"
     )
     key_entry.insert(0, config["api_key"])
-    key_entry.pack(pady=5)
+
+    env_entry = ctk.CTkEntry(
+        input_area,
+        width=380,
+        placeholder_text="变量名，例如 MY_API_KEY；留空则读取 "
+        + " / ".join(API_KEY_ENV_VARS)
+    )
+    env_entry.insert(0, config.get("api_key_env", ""))
+
+    # 实时提示 API Key 的实际来源（只显示变量名，不显示密钥本身）
+    status_label = ctk.CTkLabel(
+        window,
+        text="",
+        font=("Microsoft YaHei", 12),
+        wraplength=380
+    )
+    status_label.pack()
+
+    def selected_source():
+        name = source_switch.get()
+        return "env" if name == KEY_SOURCES["env"] else "direct"
+
+    def update_status(event=None):
+        if selected_source() == "direct":
+            if key_entry.get().strip():
+                text, color = "将使用上方填写的 API Key", "#3A9D5D"
+            else:
+                text, color = "请填写 API Key", "#D9534F"
+
+        else:
+            env_name = env_entry.get().strip()
+
+            if env_name and not ENV_NAME_PATTERN.fullmatch(env_name):
+                text, color = "变量名只能包含字母、数字和下划线，且不能以数字开头", "#D9534F"
+
+            else:
+                _, source = resolve_api_key(
+                    {"api_key_source": "env", "api_key_env": env_name}
+                )
+
+                if source:
+                    text, color = f"将使用环境变量 {source}（已检测到）", "#3A9D5D"
+                elif env_name:
+                    text, color = f"未检测到环境变量 {env_name}", "#D9534F"
+                else:
+                    text, color = (
+                        "未检测到 " + " / ".join(API_KEY_ENV_VARS),
+                        "#D9534F"
+                    )
+
+        status_label.configure(text=text, text_color=color)
+
+    def show_source(_=None):
+        key_entry.pack_forget()
+        env_entry.pack_forget()
+
+        if selected_source() == "direct":
+            key_entry.pack(pady=5)
+        else:
+            env_entry.pack(pady=5)
+
+        update_status()
+
+    source_switch.configure(command=show_source)
+    key_entry.bind("<KeyRelease>", update_status)
+    env_entry.bind("<KeyRelease>", update_status)
+    show_source()
 
     # 模型名称
     ctk.CTkLabel(
@@ -432,8 +683,36 @@ def open_settings():
         new_config = config.copy()
 
         new_config["api_base_url"] = url_entry.get().strip()
-        new_config["api_key"] = key_entry.get().strip()
         new_config["model"] = model_entry.get().strip()
+        new_config["api_key_source"] = selected_source()
+
+        if new_config["api_key_source"] == "direct":
+            new_config["api_key"] = key_entry.get().strip()
+        else:
+            # 改用环境变量时清掉明文 Key，不再留在 config.json 里
+            new_config["api_key"] = ""
+            new_config["api_key_env"] = env_entry.get().strip()
+
+        if new_config["api_key_source"] == "env" and new_config["api_key_env"] and not ENV_NAME_PATTERN.fullmatch(
+            new_config["api_key_env"]
+        ):
+            messagebox.showwarning(
+                "提示",
+                "环境变量名只能包含字母、数字和下划线，且不能以数字开头。",
+                parent=window
+            )
+            return
+
+        if not resolve_api_key(new_config)[0] and not messagebox.askyesno(
+            "提示",
+            (
+                "尚未填写 API Key。\n仍然保存吗？"
+                if new_config["api_key_source"] == "direct" else
+                "未检测到对应的环境变量。\n仍然保存吗？"
+            ),
+            parent=window
+        ):
+            return
 
         if not new_config["api_base_url"].startswith(
             ("https://", "http://")
@@ -488,9 +767,33 @@ def copy_reply():
     )
 
 
+# 根据当前模式更新提示文字和按钮文字
+def apply_mode_text():
+    mode = MODES[current_mode()]
+
+    hint_label.configure(
+        text=mode["placeholder"] + "（Ctrl+Enter 生成）"
+    )
+
+    if button.cget("state") != "disabled":
+        button.configure(text=mode["button"])
+
+
+# 切换模式并记住选择
+def switch_mode(mode):
+    config["mode"] = mode
+    apply_mode_text()
+
+    try:
+        save_config(config)
+
+    except Exception:
+        pass
+
+
 # 初始化 UI
 def ui():
-    global entry, output, button, copy_button
+    global entry, output, button, copy_button, hint_label
 
     # 标题
     label = ctk.CTkLabel(
@@ -498,23 +801,46 @@ def ui():
         text="龙语生成器",
         font=("Microsoft YaHei", 24)
     )
-    label.pack(pady=20)
+    label.pack(pady=(20, 10))
 
-    # 输入框
-    entry = ctk.CTkEntry(
+    # 模式切换：回复对方 / 把一段话翻译成龙语
+    mode_switch = ctk.CTkSegmentedButton(
         app,
-        placeholder_text="请输入对方的消息",
-        width=400
+        values=list(MODES),
+        command=switch_mode
     )
-    entry.pack(pady=10)
+    mode_switch.set(current_mode())
+    mode_switch.pack(pady=5)
+
+    # 输入提示
+    hint_label = ctk.CTkLabel(
+        app,
+        text="",
+        text_color="gray"
+    )
+    hint_label.pack(pady=(5, 0))
+
+    # 多行输入框（翻译模式常常是一整段话）
+    entry = ctk.CTkTextbox(
+        app,
+        width=500,
+        height=90,
+        wrap="word"
+    )
+    entry.pack(pady=5)
+
+    # Ctrl+Enter 直接生成
+    entry.bind("<Control-Return>", lambda event: (generate(), "break")[1])
 
     # 生成按钮
     button = ctk.CTkButton(
         app,
-        text="生成龙语",
+        text="",
         command=generate
     )
     button.pack(pady=10)
+
+    apply_mode_text()
 
     # Markdown 渲染区域
     output = HtmlFrame(app)
@@ -562,8 +888,8 @@ def ui():
 if __name__ == "__main__":
     app = ctk.CTk()
     app.title("龙语生成器")
-    app.geometry("700x600")
-    app.minsize(600, 450)
+    app.geometry("700x700")
+    app.minsize(600, 560)
 
     ui()
     app.mainloop()

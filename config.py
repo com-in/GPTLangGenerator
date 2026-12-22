@@ -8,6 +8,7 @@ CONFIG_PATH = CONFIG_DIR / "config.json"
 DEFAULT_CONFIG = {
     "api_base_url": "https://api.deepseek.com/v1",
     "api_key": "",
+    "api_key_env": "",
     "model": "deepseek-chat",
     "temperature": 0.7,
     "max_tokens": 500
